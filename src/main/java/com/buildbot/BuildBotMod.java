@@ -10,6 +10,7 @@ public class BuildBotMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        LOGGER.info("[BuildBot] Initializing (server side no-op; logic runs client-side).");
+        LOGGER.info("[BuildBot] Initializing.");
+        com.buildbot.config.BuildBotConfig.load();
     }
 }
