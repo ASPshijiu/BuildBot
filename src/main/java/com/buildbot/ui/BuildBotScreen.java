@@ -87,16 +87,26 @@ public class BuildBotScreen extends Screen {
     }
 
     private void loadFromProjection() {
+        // 优先 Litematica 投影；不可用则回退到命令 /buildbot load 加载的蓝图
         try {
             List<Blueprint> bps = LitematicaAdapter.readActivePlacements();
-            if (bps.isEmpty()) {
-                message = "No active Litematica projection.";
-            } else {
-                blueprint = bps.get(0);   // 首版用第一个 placement
-                message = "Loaded: " + blueprint.name() + " (" + blueprint.placements().size() + " blocks)";
+            if (!bps.isEmpty()) {
+                blueprint = bps.get(0);
+                message = "Loaded (projection): " + blueprint.name() + " ("
+                        + blueprint.placements().size() + " blocks)";
+                return;
             }
+            message = "No active Litematica projection.";
         } catch (LitematicaAdapter.LitematicaUnavailableException e) {
-            message = "Litematica unavailable: " + e.getMessage() + ". Use file mode.";
+            // Litematica 不可用，尝试文件模式
+        }
+        Blueprint fileLoaded = com.buildbot.command.BuildBotCommands.getLoadedBlueprint();
+        if (fileLoaded != null) {
+            blueprint = fileLoaded;
+            message = "Loaded (file): " + blueprint.name() + " ("
+                    + blueprint.placements().size() + " blocks @ " + blueprint.origin() + ")";
+        } else {
+            message = "No blueprint. Load via Litematica or /buildbot load <name> <x y z>";
         }
     }
 

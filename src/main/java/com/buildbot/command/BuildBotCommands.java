@@ -2,61 +2,70 @@ package com.buildbot.command;
 
 import com.buildbot.build.BuildEngine;
 import com.buildbot.build.BuildTask;
+import com.buildbot.blueprint.Blueprint;
+import com.buildbot.blueprint.NbtBlueprintParser;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.Component;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static net.minecraft.commands.Commands.argument;
 import static net.minecraft.commands.Commands.literal;
 
 /**
- * 命令后备：/buildbot pause|resume|cancel|status。
+ * 命令后备：/buildbot load|pause|resume|cancel|status。
  *
  * <p>GUI 之外的操作入口。单人世界命令在 integrated server 同 JVM 执行，
  * 可直接访问 BuildEngine.INSTANCE 的客户端状态。
  *
- * <p>26.1： brigadier API（literal/CommandRegistrationCallback）签名稳定，
- * 仅 Mojang 包名调整（commands → net.minecraft.commands）。
+ * <p>{@code load} 从 {@code config/buildbot/<name>.litematica} 读蓝图文件，
+ * 用指定原点坐标解析后装载（不立即开始建造，需再调 start 或在 GUI 里 Start）。
+ * 这是文件模式的入口，用于绕过 Litematica 运行时 API（见计划任务 5/15）。
  */
 public class BuildBotCommands {
+
+    private static Blueprint loadedBlueprint = null;
+
+    public static Blueprint getLoadedBlueprint() { return loadedBlueprint; }
+    public static void clearLoadedBlueprint() { loadedBlueprint = null; }
 
     public static void register() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, env) -> {
             dispatcher.register(literal("buildbot")
-                    .then(literal("pause").executes(c -> {
-                        BuildTask t = BuildEngine.INSTANCE.currentTask();
-                        if (t != null) {
-                            t.pause();
-                            feedback(c, "Build paused");
-                        } else {
-                            feedback(c, "No active build");
+                    .then(literal("load")
+                            .then(argument("name", StringArgumentType.string())
+                                    .then(argument("origin", BlockPosArgument.blockPos())
+                                            .executes(c -> doLoad(c)))))
+                    .then(literal("start").executes(c -> {
+                        if (loadedBlueprint == null) {
+                            feedback(c, "No blueprint loaded; use /buildbot load <name> <x y z> first");
+                            return 0;
                         }
+                        feedback(c, "Use the GUI (B key) -> Scan Chests -> Start, "
+                                + "or extend this command to gather+start");
                         return 1;
                     }))
-                    .then(literal("resume").executes(c -> {
-                        BuildTask t = BuildEngine.INSTANCE.currentTask();
-                        if (t != null) {
-                            t.resume();
-                            feedback(c, "Build resumed");
-                        } else {
-                            feedback(c, "No active build");
-                        }
-                        return 1;
-                    }))
-                    .then(literal("cancel").executes(c -> {
-                        BuildTask t = BuildEngine.INSTANCE.currentTask();
-                        if (t != null) {
-                            t.cancel();
-                            feedback(c, "Build cancelled");
-                        } else {
-                            feedback(c, "No active build");
-                        }
-                        return 1;
-                    }))
+                    .then(literal("pause").executes(c -> withTask(c, BuildTask::pause, "Build paused")))
+                    .then(literal("resume").executes(c -> withTask(c, BuildTask::resume, "Build resumed")))
+                    .then(literal("cancel").executes(c -> withTask(c, BuildTask::cancel, "Build cancelled")))
                     .then(literal("status").executes(c -> {
                         BuildTask t = BuildEngine.INSTANCE.currentTask();
                         if (t == null) {
-                            feedback(c, "No build loaded");
+                            feedback(c, loadedBlueprint == null
+                                    ? "No build loaded"
+                                    : "Loaded: " + loadedBlueprint.name()
+                                    + " (" + loadedBlueprint.placements().size() + " blocks). Use GUI to start.");
                         } else {
                             feedback(c, "Status: " + t.status()
                                     + " " + t.cursor() + "/" + t.total()
@@ -65,6 +74,45 @@ public class BuildBotCommands {
                         return 1;
                     })));
         });
+    }
+
+    /** /buildbot load <name> <x y z>：从文件读蓝图，解析后暂存。 */
+    private static int doLoad(CommandContext<CommandSourceStack> c) {
+        String name = StringArgumentType.getString(c, "name");
+        BlockPos origin;
+        try {
+            origin = BlockPosArgument.getBlockPos(c, "origin");
+        } catch (Exception e) {
+            feedback(c, "Invalid origin position: " + e.getMessage());
+            return 0;
+        }
+        Path file = Paths.get("config", "buildbot", name.endsWith(".litematica") ? name : name + ".litematica");
+        if (!Files.exists(file)) {
+            feedback(c, "File not found: " + file + " (drop a .litematica into config/buildbot/)");
+            return 0;
+        }
+        try {
+            CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
+            loadedBlueprint = NbtBlueprintParser.parse(root, origin, name);
+            feedback(c, "Loaded: " + loadedBlueprint.name()
+                    + " (" + loadedBlueprint.placements().size() + " blocks @ " + origin + ")");
+            return 1;
+        } catch (Exception e) {
+            feedback(c, "Failed to parse " + name + ": " + e.getMessage());
+            return 0;
+        }
+    }
+
+    private static int withTask(CommandContext<CommandSourceStack> c,
+                                java.util.function.Consumer<BuildTask> action, String msg) {
+        BuildTask t = BuildEngine.INSTANCE.currentTask();
+        if (t == null) {
+            feedback(c, "No active build");
+        } else {
+            action.accept(t);
+            feedback(c, msg);
+        }
+        return 1;
     }
 
     private static void feedback(CommandContext<CommandSourceStack> c, String msg) {
