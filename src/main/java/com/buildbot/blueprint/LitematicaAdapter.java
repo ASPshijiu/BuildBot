@@ -1,7 +1,14 @@
 package com.buildbot.blueprint;
 
+import fi.dy.masa.litematica.data.DataManager;
+import fi.dy.masa.litematica.schematic.placement.SchematicPlacement;
+import fi.dy.masa.litematica.schematic.placement.SubRegionPlacement.RequiredEnabled;
+import fi.dy.masa.litematica.selection.Box;
+import fi.dy.masa.litematica.world.SchematicWorldHandler;
+import fi.dy.masa.litematica.world.WorldSchematic;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -9,109 +16,95 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 方案 A：从玩家当前 Litematica 投影读取蓝图。
+ * 从玩家当前 Litematica 投影读取蓝图。
  *
- * <p>通过反射调用 Litematica 内部类（{@code fi.dy.masa.litematica.data.DataManager} /
- * {@code SchematicPlacementManager}）。Litematica 作为可选依赖（recommends），
- * 不在场则本类不可用。
+ * <p><b>实现思路（参考 aleksilassila/litematica-printer 的方案 A）：</b>
+ * Litematica 已经把激活的投影实时"打印"进了一个虚拟世界 {@link WorldSchematic}，
+ * 所有 sub-region 偏移、镜像、旋转、palette 解码它都算好了。这里只需：
+ * <ol>
+ *   <li>{@link SchematicWorldHandler#getSchematicWorld()} 拿虚拟世界</li>
+ *   <li>遍历每个 placement 的 {@link SchematicPlacement#getSubRegionBoxes} 拿包围盒</li>
+ *   <li>对包围盒内每格 {@link WorldSchematic#getBlockState(BlockPos)} 取目标方块（已是世界绝对坐标）</li>
+ * </ol>
+ * 完全不用自己处理 sub-region 数学 / palette 解码。
  *
- * <p>所有 Litematica 类引用都包裹在 try/catch ReflectiveOperationException 中，
- * 失败时抛 {@link LitematicaUnavailableException} 由上层（GUI）降级到文件模式。
- * 绝不让 Litematica 的内部 API 异常影响 mod 主流程。
+ * <p><b>限制：</b>{@code WorldSchematic} 只 populate 玩家附近已加载的 chunk；
+ * 远处返回 air。对"玩家在现场自动建造"的场景足够。
  *
- * <p><b>关于 {@code extractBlocks}：</b>方块提取的完整实现依赖 Litematica 26.1 的
- * SchematicPlacement / Schematic 内部 API，方法签名对版本敏感。首版返回空列表
- * （拿到 origin + 名字，方块留空），保证编译和反射框架可用；方块提取在能跑游戏的
- * 开发环境用断点确认 API 后补全（计划任务 15）。即使初版只有 origin，文件模式
- * （{@link NbtBlueprintParser}）已能完整支持建造，功能不被阻塞。
+ * <p>Litematica 作为运行时可选依赖（fabric.mod.json 的 recommends）。
+ * 本类直接 import Litematica 类，故 Litematica 不在场时本类不可用——
+ * 由 {@link #isAvailable()} 检测，调用方据此前置判断。
  */
 public class LitematicaAdapter {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("BuildBot/Litematica");
 
-    /** Litematica mod 是否已加载（运行时检测，非编译期依赖）。 */
+    /** Litematica 是否已加载（运行时检测）。 */
     public static boolean isAvailable() {
         return FabricLoader.getInstance().isModLoaded("litematica");
     }
 
     /**
-     * 读取当前 Litematica 投影列表。
+     * 读取当前 Litematica 激活投影。
      *
-     * @return 所有激活的 placement（每个含 origin；方块布局首版为空，见类注释）
-     * @throws LitematicaUnavailableException Litematica 未加载或反射调用失败
+     * @return 所有激活且 enabled 的 placement（每个含 origin + 实际方块布局）
+     * @throws LitematicaUnavailableException Litematica 未加载，或虚拟世界未就绪
      */
     public static List<Blueprint> readActivePlacements() throws LitematicaUnavailableException {
         if (!isAvailable()) {
-            throw new LitematicaUnavailableException("Litematica not loaded");
+            throw new LitematicaUnavailableException("Litematica 未加载");
         }
-        try {
-            return doRead();
-        } catch (ReflectiveOperationException e) {
-            LOGGER.warn("Failed to read Litematica placements (API changed?)", e);
-            throw new LitematicaUnavailableException("Litematica API call failed: " + e.getMessage());
+        WorldSchematic sw = SchematicWorldHandler.getSchematicWorld();
+        if (sw == null) {
+            throw new LitematicaUnavailableException("投影虚拟世界未就绪（先在 Litematica 里加载一个投影）");
         }
-    }
-
-    /**
-     * 实际反射调用。隔离在单独方法以便 mock 测试。
-     *
-     * <p>调用链（基于 masa pre-rewrite 源码，{@code fi.dy.masa.litematica}）：
-     * <pre>
-     *   DataManager.getSchematicPlacementManager()
-     *     .getAllSchematicPlacements()  -> List&lt;SchematicPlacement&gt;
-     *   每个 placement: getName() -> String; getOrigin() -> BlockPos-like
-     * </pre>
-     * 注意 masa 的 BlockPos 是 {@code fi.dy.masa.malilib.util.PositionUtils}，
-     * 需反射调 getX/Y/Z 转成 net.minecraft.core.BlockPos。
-     *
-     * <p>方法名/返回类型按实际 Litematica 26.1 内部 API 调整（首次接入时断点确认）。
-     */
-    @SuppressWarnings("unchecked")
-    private static List<Blueprint> doRead() throws ReflectiveOperationException {
+        List<SchematicPlacement> placements = DataManager.getSchematicPlacementManager()
+                .getAllSchematicsPlacements();   // 注意方法名带 s
         List<Blueprint> out = new ArrayList<>();
-
-        Class<?> dataManager = Class.forName("fi.dy.masa.litematica.data.DataManager");
-        Object mgr = dataManager.getMethod("getSchematicPlacementManager").invoke(null);
-        List<Object> placements = (List<Object>) mgr.getClass()
-                .getMethod("getAllSchematicPlacements").invoke(mgr);
-
-        for (Object placement : placements) {
-            String name = (String) placement.getClass().getMethod("getName").invoke(placement);
-            Object masaOrigin = placement.getClass().getMethod("getOrigin").invoke(placement);
-            BlockPos origin = masaOriginToMc(masaOrigin);
-            List<BlockPlacement> blocks = extractBlocks(placement, origin);
-            out.add(new ParsedBlueprint(name, origin, blocks));
+        for (SchematicPlacement placement : placements) {
+            if (!placement.isEnabled()) continue;
+            out.add(buildBlueprint(placement, sw));
         }
+        LOGGER.info("读取到 {} 个激活投影", out.size());
         return out;
     }
 
-    private static BlockPos masaOriginToMc(Object masaPos) throws ReflectiveOperationException {
-        int x = (int) masaPos.getClass().getMethod("getX").invoke(masaPos);
-        int y = (int) masaPos.getClass().getMethod("getY").invoke(masaPos);
-        int z = (int) masaPos.getClass().getMethod("getZ").invoke(masaPos);
-        return new BlockPos(x, y, z);
+    private static Blueprint buildBlueprint(SchematicPlacement placement, WorldSchematic sw) {
+        BlockPos origin = placement.getOrigin();
+        String name = placement.getName();
+        List<BlockPlacement> blocks = new ArrayList<>();
+
+        // 遍历每个 sub-region 的包围盒，逐格查询 WorldSchematic
+        var boxes = placement.getSubRegionBoxes(RequiredEnabled.PLACEMENT_ENABLED);
+        for (Box box : boxes.values()) {
+            BlockPos p1 = box.getPos1();
+            BlockPos p2 = box.getPos2();
+            if (p1 == null || p2 == null) continue;
+            int minX = Math.min(p1.getX(), p2.getX()), maxX = Math.max(p1.getX(), p2.getX());
+            int minY = Math.min(p1.getY(), p2.getY()), maxY = Math.max(p1.getY(), p2.getY());
+            int minZ = Math.min(p1.getZ(), p2.getZ()), maxZ = Math.max(p1.getZ(), p2.getZ());
+
+            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+            for (int x = minX; x <= maxX; x++) {
+                for (int y = minY; y <= maxY; y++) {
+                    for (int z = minZ; z <= maxZ; z++) {
+                        cursor.set(x, y, z);
+                        BlockState target = sw.getBlockState(cursor);
+                        if (target == null || target.isAir()) continue;
+                        blocks.add(new BlockPlacement(new BlockPos(x, y, z), target));
+                    }
+                }
+            }
+        }
+        LOGGER.info("投影 '{}' @ {}: {} 个方块", name, origin, blocks.size());
+        return new ParsedBlueprint(name, origin, List.copyOf(blocks));
     }
 
-    /**
-     * 从 Schematic 提取方块布局。
-     *
-     * <p>初版返回空——有意为之的降级。Schematic API（sub-region boxes / palette /
-     * BlockStates 容器）方法签名对 Litematica 版本敏感，需游戏内断点确认后补全。
-     * 返回空不破坏流水线（只是此蓝图无方块要建）；建造功能由文件模式兜底。
-     * 完整实现见计划任务 15。
-     */
-    private static List<BlockPlacement> extractBlocks(Object placement, BlockPos origin)
-            throws ReflectiveOperationException {
-        LOGGER.debug("extractBlocks not fully implemented (task 15); returning empty. origin={}", origin);
-        return new ArrayList<>();
-    }
-
-    /** Litematica 不可用时抛出的异常，供 GUI 降级处理。 */
+    /** Litematica 不可用时抛出，供 GUI 降级到文件模式。 */
     public static class LitematicaUnavailableException extends Exception {
         public LitematicaUnavailableException(String msg) { super(msg); }
     }
 
-    /** Blueprint 简单实现。 */
     private record ParsedBlueprint(String name, BlockPos origin, List<BlockPlacement> placements)
             implements Blueprint {
         @Override public String name() { return name; }

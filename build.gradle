@@ -20,6 +20,11 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    // Litematica + malilib：compileOnly（不打包进 jar），运行时玩家自行安装。
+    // 从 libs/ 本地 jar 引入，避免 fat-jar 编译期可见性问题。
+    compileOnly files("libs/litematica-fabric-26.1.2-0.27.8.jar")
+    compileOnly files("libs/malilib-fabric-26.1.2-0.28.8.jar")
 }
 
 java {
