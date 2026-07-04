@@ -16,6 +16,21 @@ repositories {
     maven { url = 'https://api.modrinth.com/maven' }
 }
 
+// 检查 libs/ 下是否有 Litematica/malilib jar（compileOnly 依赖，不纳入 git）。
+// 缺失时给清晰提示，避免 clone 后编译报错摸不着头脑。详见 README。
+def libsDir = file('libs')
+def litematicaJar = fileTree('libs').matching { include '*litematica*.jar' }.files
+def malilibJar = fileTree('libs').matching { include '*malilib*.jar' }.files
+if (litematicaJar.isEmpty() || malilibJar.isEmpty()) {
+    throw new GradleException(
+        "缺少 Litematica/malilib 编译依赖。\n" +
+        "请按 README 说明，从 Modrinth 下载 26.1 兼容版 jar 放入 libs/ 文件夹：\n" +
+        "  Litematica: https://modrinth.com/mod/litematica/versions\n" +
+        "  malilib:    https://modrinth.com/mod/malilib/versions\n" +
+        "（这些 jar 因版权/体积不纳入 git，仅 compileOnly 引用，不打包进产物）"
+    )
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
