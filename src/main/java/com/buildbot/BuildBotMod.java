@@ -12,5 +12,6 @@ public class BuildBotMod implements ModInitializer {
     public void onInitialize() {
         LOGGER.info("[BuildBot] Initializing.");
         com.buildbot.config.BuildBotConfig.load();
+        com.buildbot.command.BuildBotCommands.register();
     }
 }
