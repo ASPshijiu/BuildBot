@@ -1,0 +1,8 @@
+.gradle/
+build/
+run/
+*.jar
+!gradlew
+!gradlew.bat
+!gradle/wrapper/gradle-wrapper.jar
+fabric.properties

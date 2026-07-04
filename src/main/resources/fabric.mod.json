@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "buildbot",
+  "version": "${version}",
+  "name": "BuildBot",
+  "description": "Auto-gather materials from chests and build from your Litematica projection.",
+  "authors": ["xw130"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["com.buildbot.BuildBotMod"],
+    "client": ["com.buildbot.client.ClientInit"]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~26.1",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "recommends": {
+    "litematica": "*"
+  }
+}

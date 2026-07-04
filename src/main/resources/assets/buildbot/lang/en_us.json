@@ -1,0 +1,11 @@
+{
+  "key.buildbot.open": "Open BuildBot",
+  "gui.buildbot.title": "BuildBot",
+  "gui.buildbot.source.projection": "Use Current Projection",
+  "gui.buildbot.source.file": "Load from File...",
+  "gui.buildbot.scan": "Scan Chests",
+  "gui.buildbot.start": "Start Build",
+  "gui.buildbot.pause": "Pause",
+  "gui.buildbot.resume": "Resume",
+  "gui.buildbot.cancel": "Cancel"
+}
