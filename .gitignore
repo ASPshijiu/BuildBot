@@ -1,6 +1,7 @@
 .gradle/
 /build/
 run/
+logs/
 *.jar
 !gradlew
 !gradlew.bat
