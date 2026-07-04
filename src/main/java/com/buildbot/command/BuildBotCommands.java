@@ -72,7 +72,8 @@ public class BuildBotCommands {
                                     + " (" + t.blueprint().name() + ")");
                         }
                         return 1;
-                    })));
+                    }))
+                    .then(literal("selftest").executes(c -> doSelftest(c))));
         });
     }
 
@@ -99,6 +100,43 @@ public class BuildBotCommands {
             return 1;
         } catch (Exception e) {
             feedback(c, "Failed to parse " + name + ": " + e.getMessage());
+            return 0;
+        }
+    }
+
+    /**
+     * /buildbot selftest：解析 config/buildbot/test.litematica，以玩家当前位置为原点，
+     * 报告解析出的方块数 + 前几个方块坐标。验证 NBT 解析链路，不涉及箱子/建造。
+     */
+    private static int doSelftest(CommandContext<CommandSourceStack> c) {
+        CommandSourceStack src = c.getSource();
+        Path file = Paths.get("config", "buildbot", "test.litematica");
+        if (!Files.exists(file)) {
+            feedback(c, "test.litematica not found at " + file);
+            return 0;
+        }
+        try {
+            CompoundTag root = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
+            BlockPos origin = src.getEntity() != null
+                    ? src.getEntity().blockPosition()
+                    : new BlockPos(0, 64, 0);
+            Blueprint bp = NbtBlueprintParser.parse(root, origin, "selftest");
+            int n = bp.placements().size();
+            feedback(c, "Parsed OK: " + n + " blocks @ origin " + origin);
+            if (n > 0) {
+                var p0 = bp.placements().get(0);
+                feedback(c, "First block: " + p0.target().getBlock()
+                        + " @ " + p0.worldPos());
+                if (n > 1) {
+                    var pLast = bp.placements().get(n - 1);
+                    feedback(c, "Last block: " + pLast.target().getBlock()
+                            + " @ " + pLast.worldPos());
+                }
+                feedback(c, "Material reqs: " + bp.materialRequirements());
+            }
+            return 1;
+        } catch (Exception e) {
+            feedback(c, "selftest FAILED: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             return 0;
         }
     }
